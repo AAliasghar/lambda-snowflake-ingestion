@@ -51,7 +51,12 @@ def _extract_s3_event_details(event: dict) -> dict:
 
 # 2. lambda_handler
 def lambda_handler(event, context):
-    """AWS Lambda entry point for S3-triggered CSV ingestion into Snowflake."""
+    """AWS Lambda entry point for S3-triggered CSV ingestion into Snowflake.
+
+    Errors are logged and raised again. S3 invokes the function asynchronously and ignores
+    the return value, so only an exception marks the invocation as failed: Lambda then
+    retries it, and it counts in the function's Errors metric.
+    """
     try:
         payload = _extract_s3_event_details(event)
         bucket = payload["bucket"]
@@ -79,24 +84,9 @@ def lambda_handler(event, context):
             }),
         }
 
-    except ValueError as exc:
-        logger.exception("Validation or input error during Lambda ingestion")
-        return {
-            "statusCode": 400,
-            "body": json.dumps({
-                "message": "Data ingestion failed",
-                "error": str(exc),
-            }),
-        }
-    except Exception as exc:
+    except Exception:
         logger.exception("Lambda ingestion failed")
-        return {
-            "statusCode": 500,
-            "body": json.dumps({
-                "message": "Data ingestion failed",
-                "error": str(exc),
-            }),
-        }
+        raise
 
 
 if __name__ == "__main__":

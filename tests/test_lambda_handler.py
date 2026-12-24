@@ -46,25 +46,34 @@ def test_lambda_handler_success(mock_boto_client, mock_write):
 
 
 @patch("src.lambda_handler.boto3.client")
-def test_lambda_handler_returns_400_on_missing_table(mock_boto_client):
-    result = lambda_handler({"bucket": "test-bucket", "key": "carrier_data.csv"}, None)
-
-    assert result["statusCode"] == 400
-    assert "table name" in json.loads(result["body"])["error"]
+def test_lambda_handler_raises_on_missing_table(mock_boto_client):
+    with pytest.raises(ValueError, match="table name"):
+        lambda_handler({"bucket": "test-bucket", "key": "carrier_data.csv"}, None)
     mock_boto_client.assert_not_called()
 
 
 @patch("src.lambda_handler.boto3.client")
-def test_lambda_handler_returns_400_on_empty_file(mock_boto_client):
+def test_lambda_handler_raises_on_empty_file(mock_boto_client):
     # Header row only: parses to an empty DataFrame.
     mock_boto_client.return_value.get_object.return_value = _s3_object(b"Shipment Date,Weight\n")
 
-    result = lambda_handler(
-        {"bucket": "test-bucket", "key": "empty.csv", "table_name": "LMC_RAW_DATA"}, None
-    )
+    with pytest.raises(ValueError, match="empty"):
+        lambda_handler(
+            {"bucket": "test-bucket", "key": "empty.csv", "table_name": "LMC_RAW_DATA"}, None
+        )
 
-    assert result["statusCode"] == 400
-    assert "empty" in json.loads(result["body"])["error"]
+
+# S3 invokes the function asynchronously and ignores what it returns. Only an exception
+# marks the invocation as failed, so a failed load must never be turned into a normal return.
+@patch("src.lambda_handler.write_dataframe_to_snowflake", side_effect=RuntimeError("load failed"))
+@patch("src.lambda_handler.boto3.client")
+def test_lambda_handler_raises_when_the_load_fails(mock_boto_client, mock_write):
+    mock_boto_client.return_value.get_object.return_value = _s3_object(SAMPLE_CSV)
+
+    with pytest.raises(RuntimeError, match="load failed"):
+        lambda_handler(
+            {"bucket": "test-bucket", "key": "carrier_data.csv", "table_name": "LMC_RAW_DATA"}, None
+        )
 
 
 def test_extract_s3_event_record_uses_default_table_and_decodes_key(monkeypatch):

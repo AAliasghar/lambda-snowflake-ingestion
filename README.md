@@ -42,7 +42,7 @@ This repository provides a clean, event-driven ingestion pipeline for moving CSV
 
 **Not yet included:**
 
-- ❌ Dead-letter queues or retry logic
+- ❌ Dead-letter queue for files that keep failing
 - ❌ Schema inference or auto-creation
 - ❌ Partitioning or staging strategies
 - ❌ Comprehensive error recovery
@@ -197,7 +197,8 @@ class node_uploader,node_localuser toneIndigo
    └─ Return row count
 
 8. RESPONSE
-   └─ Return success/error JSON to Lambda runtime
+   └─ Success: return JSON with the row count
+   └─ Failure: log and raise, so Lambda marks the invocation as failed
    └─ Log metrics to CloudWatch
 
 9. POST-LOAD (Manual)
@@ -248,7 +249,8 @@ lambda-snowflake-ingestion/
 │
 ├── tests/
 │   ├── test_lambda_handler.py         # Handler and event-parsing tests
-│   └── test_snowflake_connector.py    # Credential and load tests (Snowflake mocked)
+│   ├── test_snowflake_connector.py    # Credential and load tests (Snowflake mocked)
+│   └── test_table_schema.py           # Sample file columns match the table
 │
 └── .github/
     └── workflows/
@@ -362,14 +364,16 @@ cat response.json
 }
 ```
 
-**Error:**
+**Error:** the function raises, so `aws lambda invoke` reports `"FunctionError": "Unhandled"` and `response.json` holds the exception:
 
 ```json
 {
-  "statusCode": 500,
-  "body": "{\"message\": \"Data ingestion failed\", \"error\": \"Missing S3 bucket name in event payload\"}"
+  "errorMessage": "Missing S3 bucket name in event payload",
+  "errorType": "ValueError"
 }
 ```
+
+(shortened: Lambda also adds the stack trace). S3 invokes the function asynchronously and ignores its return value, so an error that was only returned would look like a success.
 
 ---
 
@@ -512,7 +516,8 @@ aws s3api put-bucket-notification-configuration \
 
 ### Current Limitations
 
-- **No retry logic:** Failed invocations are not automatically retried.
+- **No dead-letter queue:** Lambda retries a failed S3 event twice (its default for asynchronous calls) and then drops it.
+- **No duplicate protection:** Loading the same file twice, for example after a retry, adds its rows twice.
 - **No staging:** Data is written directly to the target table (no staging area).
 - **No schema inference:** Target table must exist; columns are not auto-created.
 - **No file archive:** Processed S3 files are not moved or deleted.
